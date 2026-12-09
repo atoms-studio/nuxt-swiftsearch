@@ -27,12 +27,12 @@ describe("swiftsearch error recovery with retry()", async () => {
     } as any,
   });
 
-  it("surfaces a failed search without crashing and recovers on retry", async () => {
+  const openAndArm = async (mode: string) => {
     const page = await createPage("/");
     const pageErrors: string[] = [];
     page.on("pageerror", (error) => pageErrors.push(error.message));
 
-    await page.goto(url("/swift/error-recovery"), {
+    await page.goto(url(`/swift/error-recovery?mode=${mode}`), {
       waitUntil: "hydration",
       timeout: 60000,
     });
@@ -54,32 +54,61 @@ describe("swiftsearch error recovery with retry()", async () => {
     await checkbox.waitFor({ state: "visible", timeout: 60000 });
     await checkbox.check();
 
-    // The failed search must surface through status/error — not through an
-    // unhandled error or the Nuxt error overlay.
-    await page.waitForFunction(
-      () => document.querySelector('[data-testid="status"]')?.textContent?.trim() === "error",
-      null,
-      { timeout: 10000 },
-    );
-    const errorText = (await page.getByTestId("error").textContent())?.trim();
-    expect(errorText).toContain("simulated search failure");
-    expect(await page.locator("#nuxt-error, .nuxt-error-page").count()).toBe(0);
+    return { page, pageErrors, recoveryPage };
+  };
 
-    // Retry replays the failed refinement against the restored helper state.
-    await page.getByTestId("retry").click();
-    await page.waitForFunction(
-      () => document.querySelector('[data-testid="status"]')?.textContent?.trim() === "idle",
-      null,
-      { timeout: 10000 },
-    );
+  it("mode=default: a failed search throws the fatal error with the real message", async () => {
+    const { page, pageErrors } = await openAndArm("default");
 
-    const selected = await recoveryPage.locator(".ais-RefinementList-item--selected").count();
-    expect(selected).toBeGreaterThan(0);
-    const hits = await recoveryPage.locator(".ais-Hits-item").count();
-    expect(hits).toBeGreaterThan(0);
+    await page
+      .waitForFunction(
+        () => document.querySelector('[data-testid="status"]')?.textContent?.trim() === "error",
+        null,
+        { timeout: 10000 },
+      )
+      .catch(() => {});
+    await page.waitForTimeout(1500);
 
-    expect(pageErrors).toEqual([]);
+    const fatal = pageErrors.find((message) => message.includes("simulated search failure"));
+    expect(
+      fatal,
+      `expected a pageerror containing "simulated search failure", got: ${JSON.stringify(pageErrors)}`,
+    ).toBeTruthy();
 
     await page.close();
   });
+
+  for (const mode of ["root", "state-results"] as const) {
+    it(`mode=${mode}: surfaces a failed search without crashing and recovers on retry`, async () => {
+      const { page, pageErrors, recoveryPage } = await openAndArm(mode);
+
+      // The failed search must surface through status/error — not through an
+      // unhandled error or the Nuxt error overlay.
+      await page.waitForFunction(
+        () => document.querySelector('[data-testid="status"]')?.textContent?.trim() === "error",
+        null,
+        { timeout: 10000 },
+      );
+      const errorText = (await page.getByTestId("error").textContent())?.trim();
+      expect(errorText).toContain("simulated search failure");
+      expect(await page.locator("#nuxt-error, .nuxt-error-page").count()).toBe(0);
+
+      // Retry replays the failed refinement against the restored helper state.
+      await page.getByTestId("retry").click();
+      await page.waitForFunction(
+        () => document.querySelector('[data-testid="status"]')?.textContent?.trim() === "idle",
+        null,
+        { timeout: 10000 },
+      );
+
+      const selected = await recoveryPage.locator(".ais-RefinementList-item--selected").count();
+      expect(selected).toBeGreaterThan(0);
+      const hits = await recoveryPage.locator(".ais-Hits-item").count();
+      expect(hits).toBeGreaterThan(0);
+
+      expect(pageErrors).toEqual([]);
+
+      await page.close();
+    });
+  }
 });

@@ -18,10 +18,12 @@ import { useSuit } from "../composables/useSuit";
 import { useInstantSearch } from "../composables/useInstantSearch";
 import { computed } from "vue";
 
-const { getInstance, parentIndex, status, error } = useInstantSearch();
-const suit = useSuit("StateResults");
+const props = defineProps<{ catchError?: boolean; errorFn?: () => void }>();
 
-defineProps<{ catchError?: boolean; errorFn?: () => void }>();
+const { getInstance, parentIndex, status, error } = useInstantSearch(undefined, {
+  catchError: () => Boolean(props.catchError),
+});
+const suit = useSuit("StateResults");
 
 const instance = getInstance();
 

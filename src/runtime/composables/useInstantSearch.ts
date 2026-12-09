@@ -7,18 +7,34 @@ import type {
 import { hash } from "ohash";
 import { waitForResults, getInitialResults } from "instantsearch.js/es/lib/server";
 import { isIndexWidget } from "instantsearch.js/es/lib/utils";
-import { computed, inject, nextTick, provide, shallowRef, triggerRef, type Ref } from "vue";
-import { useState } from "nuxt/app";
+import {
+  computed,
+  inject,
+  nextTick,
+  onScopeDispose,
+  provide,
+  shallowRef,
+  triggerRef,
+  watch,
+  type Ref,
+} from "vue";
+import { useState, createError } from "nuxt/app";
 
 import { type InitialResults } from "instantsearch.js/es";
 
 const STATUS_KEY = "swiftsearchStatus";
 const ERROR_KEY = "swiftsearchError";
+const CATCH_ERROR_KEY = "swiftsearchCatchError";
+
+type CatchErrorSubscribers = Set<symbol>;
 
 type HelperState = NonNullable<InstantSearch["helper"]>["state"];
 const retryStates = new WeakMap<InstantSearch, HelperState>();
 
-export const useInstantSearch = (instance?: Ref<InstantSearch> | null) => {
+export const useInstantSearch = (
+  instance?: Ref<InstantSearch> | null,
+  options?: { catchError?: () => boolean },
+) => {
   const _searchInstance =
     instance ?? (inject<Ref<InstantSearch | null>>("searchInstance") as Ref<InstantSearch>);
 
@@ -29,6 +45,28 @@ export const useInstantSearch = (instance?: Ref<InstantSearch> | null) => {
     error = shallowRef<Error | undefined>(undefined);
     provide(STATUS_KEY, status);
     provide(ERROR_KEY, error);
+  }
+
+  let catchErrorSubscribers = inject<CatchErrorSubscribers | null>(CATCH_ERROR_KEY, null);
+  if (!catchErrorSubscribers) {
+    catchErrorSubscribers = new Set();
+    provide(CATCH_ERROR_KEY, catchErrorSubscribers);
+  }
+
+  if (options?.catchError) {
+    const subscribers = catchErrorSubscribers;
+    const token = Symbol();
+    watch(
+      options.catchError,
+      (active) => {
+        if (active) subscribers.add(token);
+        else subscribers.delete(token);
+      },
+      { immediate: true },
+    );
+    onScopeDispose(() => {
+      subscribers.delete(token);
+    });
   }
 
   const getInstance = () => {
@@ -73,6 +111,12 @@ export const useInstantSearch = (instance?: Ref<InstantSearch> | null) => {
         }
         error!.value = searchError;
         status!.value = "error";
+        if (catchErrorSubscribers!.size === 0) {
+          throw createError({
+            statusCode: 500,
+            statusMessage: searchError instanceof Error ? searchError.message : String(searchError),
+          });
+        }
       });
 
       attachStatusListeners(search, status!, error!);

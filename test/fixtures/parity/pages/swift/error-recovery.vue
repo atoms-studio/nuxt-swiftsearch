@@ -1,11 +1,15 @@
 <template>
   <div data-testid="error-recovery-page">
     <button data-testid="arm-failure" type="button" @click="armed = true">arm failure</button>
-    <AisInstantSearch :configuration="configuration" instance-key="error-recovery">
+    <AisInstantSearch
+      :configuration="configuration"
+      instance-key="error-recovery"
+      :catch-error="mode === 'root'"
+    >
       <AisConfigure :search-parameters="{ hitsPerPage: 5 }" />
       <AisRefinementList attribute="brand" />
       <RetryButton />
-      <AisStateResults v-slot="{ status, error }">
+      <AisStateResults v-slot="{ status, error }" :catch-error="mode === 'state-results'">
         <div data-testid="status">{{ status }}</div>
         <div data-testid="error">{{ error?.message ?? "" }}</div>
       </AisStateResults>
@@ -17,10 +21,14 @@
 </template>
 
 <script setup lang="ts">
-import { ref } from "vue";
+import { computed, ref } from "vue";
+import { useRoute } from "nuxt/app";
 import { algoliasearch } from "algoliasearch";
 
 const armed = ref(false);
+
+const route = useRoute();
+const mode = computed(() => route.query.mode ?? "default");
 
 const baseClient = algoliasearch("latency", "6be0576ff61c053d5f9a3225e2a90f76");
 
