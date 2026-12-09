@@ -7,15 +7,34 @@ import type {
 import { hash } from "ohash";
 import { waitForResults, getInitialResults } from "instantsearch.js/es/lib/server";
 import { isIndexWidget } from "instantsearch.js/es/lib/utils";
-import { computed, inject, nextTick, provide, shallowRef, triggerRef, type Ref } from "vue";
+import {
+  computed,
+  inject,
+  nextTick,
+  onScopeDispose,
+  provide,
+  shallowRef,
+  triggerRef,
+  watch,
+  type Ref,
+} from "vue";
 import { useState, createError } from "nuxt/app";
 
 import { type InitialResults } from "instantsearch.js/es";
 
 const STATUS_KEY = "swiftsearchStatus";
 const ERROR_KEY = "swiftsearchError";
+const CATCH_ERROR_KEY = "swiftsearchCatchError";
 
-export const useInstantSearch = (instance?: Ref<InstantSearch> | null) => {
+type CatchErrorSubscribers = Set<symbol>;
+
+type HelperState = NonNullable<InstantSearch["helper"]>["state"];
+const retryStates = new WeakMap<InstantSearch, HelperState>();
+
+export const useInstantSearch = (
+  instance?: Ref<InstantSearch> | null,
+  options?: { catchError?: () => boolean },
+) => {
   const _searchInstance =
     instance ?? (inject<Ref<InstantSearch | null>>("searchInstance") as Ref<InstantSearch>);
 
@@ -26,6 +45,28 @@ export const useInstantSearch = (instance?: Ref<InstantSearch> | null) => {
     error = shallowRef<Error | undefined>(undefined);
     provide(STATUS_KEY, status);
     provide(ERROR_KEY, error);
+  }
+
+  let catchErrorSubscribers = inject<CatchErrorSubscribers | null>(CATCH_ERROR_KEY, null);
+  if (!catchErrorSubscribers) {
+    catchErrorSubscribers = new Set();
+    provide(CATCH_ERROR_KEY, catchErrorSubscribers);
+  }
+
+  if (options?.catchError) {
+    const subscribers = catchErrorSubscribers;
+    const token = Symbol();
+    watch(
+      options.catchError,
+      (active) => {
+        if (active) subscribers.add(token);
+        else subscribers.delete(token);
+      },
+      { immediate: true },
+    );
+    onScopeDispose(() => {
+      subscribers.delete(token);
+    });
   }
 
   const getInstance = () => {
@@ -49,50 +90,63 @@ export const useInstantSearch = (instance?: Ref<InstantSearch> | null) => {
       applyWidgetDiff(mainIndex, widgets);
     }
 
-    if (!instance.value.started && !_results.value) {
-      instance.value.start();
-      instance.value.started = false;
-      const params = await waitForResults(instance.value);
-      _results.value = getInitialResults(instance.value.mainIndex, params);
-    }
-    if (!_results.value && import.meta.client) {
-      // navigating to another page client side
-      // can i await results?
-      // awaiting for search queue empty before page change
-      await nextTick(async () => {
-        await new Promise((resolve) => {
-          if (!instance.value.mainHelper!.hasPendingRequests()) resolve(true);
-          instance.value.mainHelper!.once("searchQueueEmpty", () => resolve(true));
-        });
-      });
-    }
-    // if on client and we find results from server
-    if (_results.value && import.meta.client) {
-      instance.value._initialResults = _results.value;
-      // clear results in case of page change
-      _results.value = null;
+    const search = instance.value;
+    if (import.meta.server && !search.started && !_results.value) {
+      search.start();
+      search.started = false;
+      const params = await waitForResults(search);
+      _results.value = getInitialResults(mainIndex, params);
     }
 
-    if (!instance.value.started && import.meta.client) {
-      nextTick(async () => {
-        instance.value.mainHelper?.on("searchQueueEmpty", () => {
-          instance.value.once("render", () => {
-            triggerRef(_searchInstance);
-          });
-        });
-      });
+    if (import.meta.client && !search.started) {
+      const initialResults = _results.value;
+      if (initialResults) {
+        search._initialResults = initialResults;
+        _results.value = null;
+      }
 
-      instance.value.on("error", ({ error: searchError }) => {
+      search.on("error", ({ error: searchError }) => {
+        if (search.helper?.state) {
+          retryStates.set(search, search.helper.state);
+        }
         error!.value = searchError;
         status!.value = "error";
-        throw createError({
-          statusCode: 500,
-          statusMessage: searchError,
+        if (catchErrorSubscribers!.size === 0) {
+          throw createError({
+            statusCode: 500,
+            statusMessage: searchError instanceof Error ? searchError.message : String(searchError),
+          });
+        }
+      });
+
+      attachStatusListeners(search, status!, error!);
+      search.start();
+
+      search.mainHelper?.on("searchQueueEmpty", () => {
+        search.once("render", () => {
+          triggerRef(_searchInstance);
         });
       });
-      instance.value.start();
-      attachStatusListeners(instance.value, status!, error!);
+
+      if (!initialResults) {
+        await nextTick();
+        if (search.mainHelper?.hasPendingRequests()) {
+          await new Promise<void>((resolve) => {
+            search.mainHelper!.once("searchQueueEmpty", () => {
+              search.once("render", () => resolve());
+            });
+          });
+        }
+      }
     }
+  };
+
+  const retry = () => {
+    const search = getInstance().value;
+    if (!search.helper) return;
+    const retryState = search.status === "error" ? retryStates.get(search) : undefined;
+    if (retryState) search.helper.setState(retryState);
+    search.helper.search();
   };
 
   return {
@@ -101,6 +155,7 @@ export const useInstantSearch = (instance?: Ref<InstantSearch> | null) => {
     setup,
     status,
     error,
+    retry,
   };
 };
 
@@ -170,6 +225,7 @@ const attachStatusListeners = (
   const sync = () => {
     status.value = instance.status;
     error.value = instance.error;
+    if (instance.status === "idle") retryStates.delete(instance);
   };
 
   sync();

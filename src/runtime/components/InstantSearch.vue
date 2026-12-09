@@ -23,6 +23,7 @@ const props = defineProps<{
   widgets?: Array<Widget | IndexWidget>;
   instanceKey?: string;
   middlewares?: Middleware[];
+  catchError?: boolean;
 }>();
 
 const { widgets: widgetsRef, middlewares } = toRefs(props);
@@ -39,7 +40,9 @@ if (import.meta.server) {
 provide<Ref<InstantSearch>>("searchInstance", searchInstance);
 provide<string>("instanceKey", instanceKey);
 
-const { setup } = useInstantSearch(searchInstance);
+const { setup } = useInstantSearch(searchInstance, {
+  catchError: () => Boolean(props.catchError),
+});
 await setup(props.widgets ?? [], props.instanceKey);
 
 watch(widgetsRef, async () => {
